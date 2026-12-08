@@ -2,75 +2,127 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
   <title>AI Universal Launcher</title>
-  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header id="tabbar">
-    <div id="tabs" role="tablist" aria-label="열린 CLI 탭"></div>
-    <button id="new-tab" class="icon-btn" title="새 탭 (Ctrl+Shift+T)" aria-label="새 탭">＋</button>
+  <header class="topbar">
+    <h1>AI Launcher</h1>
+    <div class="top-actions">
+      <button id="btn-discover" class="primary" type="button">앱 찾기</button>
+      <button id="btn-add-app" type="button">직접 추가</button>
+      <button id="btn-add-cli" type="button">CLI 추가</button>
+    </div>
   </header>
 
-  <main id="terminals">
-    <section id="empty" class="empty">
-      <h1>AI Universal Launcher</h1>
-      <p>＋ 버튼(또는 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>)으로 CLI 탭을 여세요.</p>
-      <button id="empty-new" class="primary">새 탭 열기</button>
+  <main id="main">
+    <section id="grid" class="grid" aria-label="앱 목록"></section>
+    <section id="empty" class="empty hidden">
+      <p class="empty-title">아직 등록된 앱이 없습니다</p>
+      <p>PC에 설치된 AI 앱을 찾아 계정 이름을 붙여 보세요.</p>
+      <button id="empty-discover" class="primary" type="button">설치된 앱 찾기</button>
+      <p class="hint">exe 파일이나 바로가기를 이 창에 끌어다 놓아도 추가됩니다.</p>
     </section>
   </main>
 
-  <div id="picker-backdrop" class="backdrop hidden">
-    <form id="picker" class="dialog" autocomplete="off" aria-labelledby="picker-title">
-      <h2 id="picker-title">새 탭</h2>
+  <div id="drop-overlay" class="drop-overlay hidden">여기에 놓으면 앱을 추가합니다</div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
-      <fieldset>
-        <legend>서비스</legend>
-        <div id="service-list" class="service-list" role="radiogroup"></div>
-        <p id="service-note" class="note"></p>
-      </fieldset>
-
-      <fieldset>
-        <legend>계정</legend>
-        <div id="account-list" class="account-list" role="radiogroup"></div>
-        <div class="row">
-          <input id="new-account-name" type="text" placeholder="새 계정 이름 (예: 회사, 개인)" maxlength="40">
-          <button id="add-account" type="button">계정 추가</button>
-        </div>
-        <p class="note">계정마다 별도 설정 폴더를 써서 로그인이 분리됩니다. '기본'은 PC에 이미 로그인된 상태를 그대로 씁니다.</p>
-      </fieldset>
-
-      <fieldset>
-        <legend>작업 폴더</legend>
-        <div class="row">
-          <input id="folder" type="text" spellcheck="false">
-          <button id="browse" type="button">찾아보기…</button>
-        </div>
-        <div id="recent-folders" class="recent"></div>
-      </fieldset>
-
-      <details id="advanced">
-        <summary>고급: 실행 명령</summary>
-        <div class="row">
-          <input id="command" type="text" spellcheck="false">
-          <button id="reset-command" type="button">기본값</button>
-        </div>
-        <p class="note">명령을 못 찾으면 실행 파일 전체 경로를 넣으세요. 서비스별로 저장됩니다.</p>
-      </details>
-
-      <p id="picker-error" class="error" role="alert"></p>
-
+  <!-- 설치된 앱 찾기 -->
+  <dialog id="dlg-discover" aria-labelledby="discover-title">
+    <form method="dialog" class="dialog-body" id="form-discover">
+      <h2 id="discover-title">설치된 AI 앱</h2>
+      <p class="note">추가할 앱을 고르고 계정이나 이름을 적으세요. 같은 앱이 두 개 설치돼 있으면 따로 보입니다.</p>
+      <div id="discover-list" class="discover-list"></div>
+      <p id="discover-status" class="note"></p>
       <div class="actions">
-        <button type="button" id="picker-cancel">취소</button>
-        <button type="submit" class="primary" id="picker-open">열기</button>
+        <button type="button" class="link" id="discover-manual">목록에 없나요? 직접 추가</button>
+        <span class="spacer"></span>
+        <button type="button" id="discover-cancel">닫기</button>
+        <button type="submit" class="primary" id="discover-add">선택한 앱 추가</button>
       </div>
     </form>
-  </div>
+  </dialog>
 
-  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
-  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
-  <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+  <!-- 앱 카드 추가/편집 -->
+  <dialog id="dlg-app" aria-labelledby="app-title">
+    <form method="dialog" class="dialog-body" id="form-app">
+      <h2 id="app-title">앱 추가</h2>
+      <div class="app-head">
+        <div id="app-icon" class="card-icon big"></div>
+        <div class="app-head-text">
+          <button type="button" id="app-change-icon">아이콘 바꾸기</button>
+          <p id="app-path" class="path"></p>
+        </div>
+      </div>
+      <label class="field">
+        <span>계정 / 이름</span>
+        <input id="app-name" type="text" maxlength="40" placeholder="예: 회사, 개인, jh@example.com">
+      </label>
+      <label class="field">
+        <span>앱 이름</span>
+        <input id="app-appname" type="text" maxlength="40">
+      </label>
+      <label class="field" id="app-args-row">
+        <span>실행 인자 (선택)</span>
+        <input id="app-args" type="text" spellcheck="false">
+      </label>
+      <p id="app-error" class="error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="danger" id="app-delete">삭제</button>
+        <span class="spacer"></span>
+        <button type="button" id="app-cancel">취소</button>
+        <button type="submit" class="primary" id="app-save">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- CLI 카드 추가/편집 -->
+  <dialog id="dlg-cli" aria-labelledby="cli-title">
+    <form method="dialog" class="dialog-body" id="form-cli">
+      <h2 id="cli-title">CLI 추가</h2>
+      <fieldset id="cli-service-row">
+        <legend>CLI</legend>
+        <div id="cli-services" class="chips" role="radiogroup"></div>
+        <p id="cli-service-note" class="note"></p>
+      </fieldset>
+      <label class="field">
+        <span>계정 / 이름</span>
+        <input id="cli-name" type="text" maxlength="40" placeholder="예: 회사, 개인">
+      </label>
+      <fieldset id="cli-account-row">
+        <legend>로그인</legend>
+        <label class="radio"><input type="radio" name="cli-account" value="default" checked> PC에 이미 로그인된 계정 사용</label>
+        <label class="radio"><input type="radio" name="cli-account" value="isolated"> 이 카드 전용 계정 (처음 실행할 때 새로 로그인)</label>
+      </fieldset>
+      <p id="cli-account-info" class="note"></p>
+      <label class="field">
+        <span>작업 폴더 (CLI가 열릴 폴더)</span>
+        <span class="row">
+          <input id="cli-cwd" type="text" spellcheck="false">
+          <button type="button" id="cli-browse">찾아보기…</button>
+        </span>
+      </label>
+      <details>
+        <summary>고급: 실행 명령</summary>
+        <span class="row">
+          <input id="cli-command" type="text" spellcheck="false">
+          <button type="button" id="cli-command-reset">기본값</button>
+        </span>
+        <p class="note">명령을 못 찾으면 실행 파일 전체 경로를 넣으세요. CLI 종류별로 저장됩니다.</p>
+      </details>
+      <p id="cli-error" class="error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="danger" id="cli-delete">삭제</button>
+        <button type="button" id="cli-open-folder">계정 폴더 열기</button>
+        <span class="spacer"></span>
+        <button type="button" id="cli-cancel">취소</button>
+        <button type="submit" class="primary" id="cli-save">저장</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="renderer.js"></script>
 </body>
 </html>

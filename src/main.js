@@ -1,14 +1,16 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const os = require('os');
-const pty = require('@lydell/node-pty');
-const { SERVICES, buildEnv, tabLabel } = require('./services');
+const { spawn } = require('child_process');
+const { SERVICES } = require('./services');
 const { Store } = require('./store');
-const { resolveLaunch, freshWindowsPath } = require('./resolve');
+const { which, splitCommand, freshWindowsPath } = require('./resolve');
+const { discover, matchKnown } = require('./discover');
+const { appLaunchSpec, cliEnvOverrides, cliScript, wtArgs } = require('./launch');
 
-// 단일 실행: 두 번째로 실행하면 기존 창을 앞으로 가져온다.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
@@ -16,25 +18,22 @@ if (!app.requestSingleInstanceLock()) {
 
 let win = null;
 let store = null;
-const sessions = new Map(); // tabId -> { proc, label }
 
-function baseEnv() {
-  const env = { ...process.env };
-  if (process.platform === 'win32') {
-    const fresh = freshWindowsPath(env);
-    for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') delete env[k];
-    env.Path = fresh;
-  }
-  return env;
-}
+const INSTALL_HINTS = {
+  claude: 'PowerShell: irm https://claude.ai/install.ps1 | iex   (또는 npm i -g @anthropic-ai/claude-code)',
+  codex: 'npm i -g @openai/codex',
+  gemini: 'Antigravity CLI(agy) 공식 설치 안내를 따르세요: https://antigravity.google/docs/cli',
+  'gemini-cli': 'npm i -g @google/gemini-cli',
+  copilot: 'npm i -g @github/copilot   (또는 winget install GitHub.Copilot)'
+};
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 640,
-    minHeight: 400,
-    backgroundColor: '#1e1e1e',
+    width: 1040,
+    height: 720,
+    minWidth: 520,
+    minHeight: 420,
+    backgroundColor: '#16171b',
     title: 'AI Universal Launcher',
     autoHideMenuBar: true,
     webPreferences: {
@@ -46,89 +45,201 @@ function createWindow() {
   });
   win.removeMenu();
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-
-  // 링크는 앱 안에서 열지 않고 기본 브라우저로 보낸다.
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    openExternalSafe(url);
-    return { action: 'deny' };
-  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
-
-  win.on('close', e => {
-    const running = [...sessions.values()].filter(s => s.proc);
-    if (running.length === 0) return;
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'warning',
-      buttons: ['종료', '취소'],
-      defaultId: 1,
-      cancelId: 1,
-      title: '종료 확인',
-      message: `실행 중인 탭 ${running.length}개가 모두 종료됩니다. 계속할까요?`
-    });
-    if (choice !== 0) e.preventDefault();
-  });
   win.on('closed', () => {
-    killAll();
     win = null;
   });
 }
 
-function openExternalSafe(url) {
-  if (/^https?:\/\//i.test(url)) shell.openExternal(url);
-}
+// ---------- 아이콘 ----------
 
-function send(channel, ...args) {
-  if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
-}
-
-function killAll() {
-  for (const s of sessions.values()) {
-    try {
-      if (s.proc) s.proc.kill();
-    } catch (_) { /* 이미 종료됨 */ }
+async function iconFor(filePath) {
+  if (!filePath) return null;
+  try {
+    let p = filePath;
+    if (process.platform === 'win32' && /\.lnk$/i.test(p)) {
+      const link = shell.readShortcutLink(p);
+      // 바로가기에 아이콘 파일이 지정돼 있으면 그걸, 아니면 대상 exe 의 아이콘을 쓴다.
+      p = link.icon && fs.existsSync(link.icon) ? link.icon : link.target || p;
+    }
+    if (/\.(png|jpe?g|ico|webp)$/i.test(p)) {
+      const img = nativeImage.createFromPath(p);
+      return img.isEmpty() ? null : img.resize({ width: 64, height: 64 }).toDataURL();
+    }
+    const img = await app.getFileIcon(p, { size: 'large' });
+    return img.isEmpty() ? null : img.toDataURL();
+  } catch (_) {
+    return null;
   }
-  sessions.clear();
 }
 
-const INSTALL_HINTS = {
-  claude: 'PowerShell: irm https://claude.ai/install.ps1 | iex   (또는 npm i -g @anthropic-ai/claude-code)',
-  codex: 'npm i -g @openai/codex',
-  gemini: 'Antigravity CLI(agy) 공식 설치 안내를 따르세요: https://antigravity.google/docs/cli',
-  'gemini-cli': 'npm i -g @google/gemini-cli',
-  copilot: 'npm i -g @github/copilot   (또는 winget install GitHub.Copilot)'
-};
+// ---------- 실행 ----------
+
+function spawnDetached(file, args, opts = {}) {
+  return new Promise(resolve => {
+    let child;
+    try {
+      child = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: false, ...opts });
+    } catch (err) {
+      resolve(err);
+      return;
+    }
+    let done = false;
+    child.once('error', err => {
+      if (!done) {
+        done = true;
+        resolve(err);
+      }
+    });
+    child.once('spawn', () => {
+      if (!done) {
+        done = true;
+        child.unref();
+        resolve(null);
+      }
+    });
+  });
+}
+
+async function launchApp(card) {
+  const spec = appLaunchSpec(card.app);
+  if (spec.kind === 'open') {
+    if (!fs.existsSync(spec.target)) return `바로가기를 찾을 수 없습니다: ${spec.target}`;
+    const err = await shell.openPath(spec.target);
+    return err || null;
+  }
+  if (spec.file !== 'explorer.exe' && !fs.existsSync(spec.file)) return `실행 파일을 찾을 수 없습니다: ${spec.file}`;
+  const err = await spawnDetached(spec.file, spec.args, spec.cwd ? { cwd: spec.cwd } : {});
+  return err ? `실행 실패: ${err.message}` : null;
+}
+
+function childEnv() {
+  const env = { ...process.env };
+  if (process.platform === 'win32') {
+    const fresh = freshWindowsPath(env);
+    for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') delete env[k];
+    env.Path = fresh;
+  }
+  return env;
+}
+
+async function launchCli(card) {
+  const service = SERVICES[card.cli.serviceId];
+  const command = store.getCommand(service.id);
+  const env = childEnv();
+  if (!which(splitCommand(command).exe, env)) {
+    return `'${command}' 명령을 찾을 수 없습니다. ${service.name}가 설치되어 있는지 확인하세요.\n설치: ${INSTALL_HINTS[service.id] || ''}\n이미 설치했다면 카드 편집의 '실행 명령'에 전체 경로를 넣을 수 있습니다.`;
+  }
+  store.prepareCliDir(card);
+  const cwd = card.cli.cwd && fs.existsSync(card.cli.cwd) ? card.cli.cwd : os.homedir();
+  const title = card.name ? `${service.short} · ${card.name}` : service.short;
+  fs.mkdirSync(store.scriptsDir, { recursive: true });
+  const scriptPath = path.join(store.scriptsDir, `${card.id}.cmd`);
+  fs.writeFileSync(scriptPath, cliScript({ title, vars: cliEnvOverrides(service.id, card.cli.dir), cwd, command }), 'utf8');
+
+  if (process.platform !== 'win32') return null; // 개발용: Windows 가 아니면 스크립트만 만든다.
+
+  // Windows Terminal 이 있으면 새 창으로, 없으면 cmd 콘솔 창으로 연다.
+  const wtErr = await spawnDetached('wt.exe', wtArgs({ title, cwd, scriptPath }), { env, cwd });
+  if (!wtErr) return null;
+  const cmdErr = await spawnDetached(env.ComSpec || 'cmd.exe', ['/k', scriptPath], { env, cwd });
+  return cmdErr ? `실행 실패: ${cmdErr.message}` : null;
+}
+
+// ---------- IPC ----------
+
+function servicesForRenderer() {
+  return Object.values(SERVICES).map(s => ({
+    id: s.id, name: s.name, short: s.short, color: s.color, note: s.note || null,
+    defaultCommand: s.command, command: store.getCommand(s.id)
+  }));
+}
 
 function registerIpc() {
   ipcMain.handle('app:init', () => ({
-    services: Object.values(SERVICES).map(s => ({
-      id: s.id, name: s.name, short: s.short, color: s.color, note: s.note || null,
-      defaultCommand: s.command, command: store.getCommand(s.id)
-    })),
-    accounts: Object.fromEntries(Object.keys(SERVICES).map(id => [id, store.listAccounts(id)])),
-    recentFolders: store.getRecentFolders(),
+    cards: store.listCards(),
+    services: servicesForRenderer(),
     homeDir: os.homedir(),
     dataDir: store.dataDir,
     platform: process.platform
   }));
 
-  ipcMain.handle('account:add', (_e, serviceId, name) => store.addAccount(serviceId, name));
-  ipcMain.handle('account:rename', (_e, serviceId, accountId, name) => store.renameAccount(serviceId, accountId, name));
-  ipcMain.handle('account:remove', (_e, serviceId, accountId) => store.removeAccount(serviceId, accountId));
-  ipcMain.handle('account:list', (_e, serviceId) => store.listAccounts(serviceId));
-  ipcMain.handle('account:openFolder', (_e, serviceId, accountId) => {
-    const acc = store.getAccount(serviceId, accountId);
-    if (acc && acc.dir) {
-      store.prepareAccountDir(serviceId, acc);
-      return shell.openPath(acc.dir);
+  ipcMain.handle('cards:discover', async () => {
+    const found = await discover({ readShortcutLink: p => shell.readShortcutLink(p) });
+    const out = [];
+    for (const c of found) {
+      out.push({ ...c, icon: await iconFor(c.iconPath), added: store.hasTarget(c.app.target) });
     }
-    return '';
+    return out;
   });
+
+  // 파일 경로(.exe/.lnk)를 앱 정보로 바꾼다 (직접 추가, 끌어다 놓기)
+  ipcMain.handle('cards:inspectPath', async (_e, filePath) => {
+    const ext = path.extname(filePath || '').toLowerCase();
+    if (!['.exe', '.lnk'].includes(ext)) throw new Error('.exe 파일이나 바로가기(.lnk)만 추가할 수 있습니다.');
+    if (!fs.existsSync(filePath)) throw new Error('파일을 찾을 수 없습니다.');
+    const base = path.basename(filePath, ext);
+    let detail = filePath;
+    if (ext === '.lnk' && process.platform === 'win32') {
+      try {
+        detail = shell.readShortcutLink(filePath).target || filePath;
+      } catch (_) { /* 무시 */ }
+    }
+    const known = matchKnown(base) || matchKnown(path.basename(detail));
+    return {
+      app: { type: ext === '.lnk' ? 'lnk' : 'exe', target: filePath },
+      appName: known ? known.label : base,
+      color: known ? known.color : '#6b7280',
+      displayName: base,
+      detail,
+      icon: await iconFor(filePath),
+      added: store.hasTarget(filePath)
+    };
+  });
+
+  ipcMain.handle('cards:addApp', (_e, input) => store.addAppCard(input));
+  ipcMain.handle('cards:addCli', (_e, input) => store.addCliCard(input));
+  ipcMain.handle('cards:update', (_e, id, patch) => store.updateCard(id, patch));
+  ipcMain.handle('cards:remove', (_e, id) => store.removeCard(id));
+  ipcMain.handle('cards:move', (_e, id, toIndex) => {
+    store.moveCard(id, toIndex);
+    return store.listCards();
+  });
+
+  ipcMain.handle('cards:launch', async (_e, id) => {
+    const card = store.getCard(id);
+    if (!card) return { ok: false, error: '카드를 찾을 수 없습니다.' };
+    try {
+      const err = card.kind === 'cli' ? await launchCli(card) : await launchApp(card);
+      return err ? { ok: false, error: err } : { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('cards:openCliFolder', async (_e, id) => {
+    const card = store.getCard(id);
+    if (!card || card.kind !== 'cli' || !card.cli.dir) return '';
+    store.prepareCliDir(card);
+    return shell.openPath(card.cli.dir);
+  });
+
   ipcMain.handle('command:set', (_e, serviceId, command) => {
     store.setCommand(serviceId, command);
     return store.getCommand(serviceId);
   });
 
-  ipcMain.handle('folder:pick', async (_e, current) => {
+  ipcMain.handle('dialog:pickApp', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '앱 실행 파일 또는 바로가기 선택',
+      properties: ['openFile'],
+      filters: [{ name: '앱 (exe, 바로가기)', extensions: ['exe', 'lnk'] }]
+    });
+    return r.canceled ? null : r.filePaths[0];
+  });
+
+  ipcMain.handle('dialog:pickFolder', async (_e, current) => {
     const r = await dialog.showOpenDialog(win, {
       title: '작업 폴더 선택',
       defaultPath: current || os.homedir(),
@@ -137,88 +248,14 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0];
   });
 
-  ipcMain.handle('shell:openExternal', (_e, url) => openExternalSafe(url));
-
-  // 탭 하나에 CLI 하나를 띄운다.
-  ipcMain.handle('pty:spawn', (_e, opts) => {
-    const { tabId, serviceId, accountId, cwd, cols, rows } = opts;
-    const service = SERVICES[serviceId];
-    if (!service) return { ok: false, error: '알 수 없는 서비스입니다.' };
-    const account = store.getAccount(serviceId, accountId);
-    if (!account) return { ok: false, error: '계정을 찾을 수 없습니다.' };
-
-    const label = tabLabel(service, account);
-    const workDir = cwd || os.homedir();
-    const env = buildEnv(service, account, baseEnv());
-    const command = store.getCommand(serviceId);
-    const launch = resolveLaunch(command, env);
-    if (!launch) {
-      return {
-        ok: false,
-        label,
-        error: `'${command}' 명령을 찾을 수 없습니다. ${service.name}가 설치되어 있는지 확인하세요.\r\n설치: ${INSTALL_HINTS[serviceId] || ''}\r\n이미 설치했다면 + 화면의 '실행 명령'에 실행 파일 전체 경로를 넣을 수 있습니다.`
-      };
-    }
-
-    try {
-      store.prepareAccountDir(serviceId, account);
-      store.pushRecentFolder(workDir);
-      const proc = pty.spawn(launch.file, launch.args, {
-        name: 'xterm-256color',
-        cols: Math.max(cols || 120, 20),
-        rows: Math.max(rows || 30, 5),
-        cwd: workDir,
-        env,
-        useConpty: true
-      });
-      sessions.set(tabId, { proc, label });
-      proc.onData(data => send('pty:data', tabId, data));
-      proc.onExit(({ exitCode }) => {
-        const s = sessions.get(tabId);
-        if (s && s.proc === proc) s.proc = null;
-        send('pty:exit', tabId, exitCode);
-      });
-      return { ok: true, label, resolved: launch.resolved, accountDir: account.dir };
-    } catch (err) {
-      return { ok: false, label, error: `실행 실패: ${err.message}` };
-    }
-  });
-
-  ipcMain.on('pty:write', (_e, tabId, data) => {
-    const s = sessions.get(tabId);
-    if (s && s.proc) s.proc.write(data);
-  });
-
-  ipcMain.on('pty:resize', (_e, tabId, cols, rows) => {
-    const s = sessions.get(tabId);
-    if (s && s.proc && cols > 0 && rows > 0) {
-      try {
-        s.proc.resize(cols, rows);
-      } catch (_) { /* 종료 직후 resize 는 무시 */ }
-    }
-  });
-
-  ipcMain.handle('pty:kill', (_e, tabId) => {
-    const s = sessions.get(tabId);
-    if (s && s.proc) {
-      try {
-        s.proc.kill();
-      } catch (_) { /* 이미 종료됨 */ }
-    }
-    sessions.delete(tabId);
-    return true;
-  });
-
-  ipcMain.handle('tab:confirmClose', (_e, label) => {
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'question',
-      buttons: ['닫기', '취소'],
-      defaultId: 0,
-      cancelId: 1,
-      title: '탭 닫기',
-      message: `'${label}' 탭의 CLI가 아직 실행 중입니다. 닫을까요?`
+  ipcMain.handle('dialog:pickIcon', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '아이콘으로 쓸 이미지나 exe 선택',
+      properties: ['openFile'],
+      filters: [{ name: '이미지 또는 exe', extensions: ['png', 'jpg', 'jpeg', 'ico', 'webp', 'exe', 'lnk'] }]
     });
-    return choice === 0;
+    if (r.canceled) return null;
+    return iconFor(r.filePaths[0]);
   });
 }
 
@@ -235,7 +272,4 @@ app.whenReady().then(() => {
   createWindow();
 });
 
-app.on('window-all-closed', () => {
-  killAll();
-  app.quit();
-});
+app.on('window-all-closed', () => app.quit());

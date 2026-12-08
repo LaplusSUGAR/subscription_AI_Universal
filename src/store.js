@@ -2,15 +2,18 @@
 
 const fs = require('fs');
 const path = require('path');
-const { SERVICES, DEFAULT_ACCOUNT_ID, slugify } = require('./services');
+const crypto = require('crypto');
+const { SERVICES } = require('./services');
 
-const MAX_RECENT = 8;
-
-// 설정 파일(JSON) 하나로 계정 목록, 서비스별 실행 명령, 최근 폴더를 관리한다.
+// 카드(앱 + 계정 이름표) 목록을 JSON 파일 하나에 저장한다.
+//
+// 앱 카드: { id, kind: 'app', name, appName, color, app: { type, target, args }, icon }
+// CLI 카드: { id, kind: 'cli', name, appName, color, cli: { serviceId, isolated, dir, cwd } }
 class Store {
   constructor(dataDir) {
     this.dataDir = dataDir;
     this.accountsRoot = path.join(dataDir, 'accounts');
+    this.scriptsDir = path.join(dataDir, 'scripts');
     this.file = path.join(dataDir, 'settings.json');
     this.data = this._load();
   }
@@ -22,12 +25,8 @@ class Store {
     } catch (_) {
       data = {};
     }
-    data.accounts = data.accounts || {};
+    if (!Array.isArray(data.cards)) data.cards = [];
     data.commands = data.commands || {};
-    data.recentFolders = Array.isArray(data.recentFolders) ? data.recentFolders : [];
-    for (const id of Object.keys(SERVICES)) {
-      if (!Array.isArray(data.accounts[id])) data.accounts[id] = [];
-    }
     return data;
   }
 
@@ -38,61 +37,95 @@ class Store {
     fs.renameSync(tmp, this.file);
   }
 
-  // 기본 계정(시스템 설정 그대로) + 사용자가 추가한 계정들
-  listAccounts(serviceId) {
-    const custom = this.data.accounts[serviceId] || [];
-    return [{ id: DEFAULT_ACCOUNT_ID, name: '기본', dir: null }, ...custom];
+  _newId() {
+    let id;
+    do id = crypto.randomBytes(4).toString('hex');
+    while (this.data.cards.some(c => c.id === id));
+    return id;
   }
 
-  getAccount(serviceId, accountId) {
-    return this.listAccounts(serviceId).find(a => a.id === accountId) || null;
+  listCards() {
+    return this.data.cards.map(c => ({ ...c }));
   }
 
-  addAccount(serviceId, name) {
+  getCard(id) {
+    return this.data.cards.find(c => c.id === id) || null;
+  }
+
+  addAppCard({ name, appName, color, app, icon }) {
+    if (!app || !app.type || !app.target) throw new Error('실행할 앱이 없습니다.');
+    const card = {
+      id: this._newId(),
+      kind: 'app',
+      name: String(name || '').trim(),
+      appName: String(appName || '').trim() || '앱',
+      color: color || '#6b7280',
+      app: { type: app.type, target: app.target, args: app.args || '' },
+      icon: icon || null
+    };
+    this.data.cards.push(card);
+    this._save();
+    return { ...card };
+  }
+
+  // isolated 가 true 면 이 카드만의 설정 폴더(=별도 계정)를 쓴다. false 면 PC 기본 로그인.
+  addCliCard({ name, serviceId, isolated, cwd }) {
     const service = SERVICES[serviceId];
-    if (!service) throw new Error('알 수 없는 서비스입니다: ' + serviceId);
-    const trimmed = String(name || '').trim();
-    if (!trimmed) throw new Error('계정 이름을 입력하세요.');
-    const list = this.data.accounts[serviceId];
-    if (trimmed === '기본' || list.some(a => a.name === trimmed)) {
-      throw new Error('같은 이름의 계정이 이미 있습니다.');
-    }
-    const base = slugify(trimmed);
-    let folder = base;
-    let n = 2;
-    const serviceRoot = path.join(this.accountsRoot, serviceId);
-    while (list.some(a => a.id === folder) || fs.existsSync(path.join(serviceRoot, folder))) {
-      folder = `${base}-${n++}`;
-    }
-    const dir = path.join(serviceRoot, folder);
-    const account = { id: folder, name: trimmed, dir };
-    list.push(account);
+    if (!service) throw new Error('알 수 없는 CLI입니다.');
+    const id = this._newId();
+    const card = {
+      id,
+      kind: 'cli',
+      name: String(name || '').trim(),
+      appName: service.name,
+      color: service.color,
+      cli: {
+        serviceId,
+        isolated: Boolean(isolated),
+        // 한글 경로 문제를 피하려고 폴더 이름은 영문 id 로 만든다.
+        dir: isolated ? path.join(this.accountsRoot, serviceId, id) : null,
+        cwd: cwd || ''
+      }
+    };
+    this.data.cards.push(card);
     this._save();
-    return account;
+    return { ...card };
   }
 
-  renameAccount(serviceId, accountId, name) {
-    const trimmed = String(name || '').trim();
-    if (!trimmed) throw new Error('계정 이름을 입력하세요.');
-    const list = this.data.accounts[serviceId] || [];
-    if (trimmed === '기본' || list.some(a => a.name === trimmed && a.id !== accountId)) {
-      throw new Error('같은 이름의 계정이 이미 있습니다.');
-    }
-    const acc = list.find(a => a.id === accountId);
-    if (!acc) throw new Error('계정을 찾을 수 없습니다.');
-    acc.name = trimmed;
+  updateCard(id, patch) {
+    const card = this.getCard(id);
+    if (!card) throw new Error('카드를 찾을 수 없습니다.');
+    if (patch.name !== undefined) card.name = String(patch.name).trim();
+    if (patch.appName !== undefined && String(patch.appName).trim()) card.appName = String(patch.appName).trim();
+    if (patch.color) card.color = patch.color;
+    if (patch.icon !== undefined) card.icon = patch.icon;
+    if (card.kind === 'app' && patch.args !== undefined) card.app.args = String(patch.args);
+    if (card.kind === 'cli' && patch.cwd !== undefined) card.cli.cwd = String(patch.cwd);
     this._save();
-    return acc;
+    return { ...card };
   }
 
-  // 목록에서만 지운다. 로그인 정보가 든 폴더는 실수 방지를 위해 남겨 둔다.
-  removeAccount(serviceId, accountId) {
-    const list = this.data.accounts[serviceId] || [];
-    const idx = list.findIndex(a => a.id === accountId);
+  // 목록에서만 지운다. CLI 계정 폴더(로그인 정보)는 실수 방지를 위해 남긴다.
+  removeCard(id) {
+    const idx = this.data.cards.findIndex(c => c.id === id);
     if (idx === -1) return null;
-    const [removed] = list.splice(idx, 1);
+    const [removed] = this.data.cards.splice(idx, 1);
     this._save();
     return removed;
+  }
+
+  moveCard(id, toIndex) {
+    const idx = this.data.cards.findIndex(c => c.id === id);
+    if (idx === -1) return;
+    const [card] = this.data.cards.splice(idx, 1);
+    const to = Math.max(0, Math.min(this.data.cards.length, toIndex));
+    this.data.cards.splice(to, 0, card);
+    this._save();
+  }
+
+  hasTarget(target) {
+    const t = String(target).toLowerCase();
+    return this.data.cards.some(c => c.kind === 'app' && c.app.target.toLowerCase() === t);
   }
 
   getCommand(serviceId) {
@@ -101,33 +134,19 @@ class Store {
 
   setCommand(serviceId, command) {
     const trimmed = String(command || '').trim();
-    if (!trimmed || trimmed === SERVICES[serviceId].command) {
-      delete this.data.commands[serviceId];
-    } else {
-      this.data.commands[serviceId] = trimmed;
-    }
+    if (!trimmed || trimmed === SERVICES[serviceId].command) delete this.data.commands[serviceId];
+    else this.data.commands[serviceId] = trimmed;
     this._save();
   }
 
-  getRecentFolders() {
-    return this.data.recentFolders.slice();
-  }
-
-  pushRecentFolder(folder) {
-    if (!folder) return;
-    const list = this.data.recentFolders.filter(f => f.toLowerCase() !== folder.toLowerCase());
-    list.unshift(folder);
-    this.data.recentFolders = list.slice(0, MAX_RECENT);
-    this._save();
-  }
-
-  // 계정 폴더를 만들고, 서비스가 요구하는 초기 설정 파일을 (없을 때만) 넣는다.
-  prepareAccountDir(serviceId, account) {
-    if (!account || !account.dir) return;
-    fs.mkdirSync(account.dir, { recursive: true });
-    const seeds = SERVICES[serviceId].seedFiles || {};
+  // CLI 계정 폴더를 만들고, 서비스가 요구하는 초기 설정 파일을 (없을 때만) 넣는다.
+  prepareCliDir(card) {
+    const dir = card.cli && card.cli.dir;
+    if (!dir) return;
+    fs.mkdirSync(dir, { recursive: true });
+    const seeds = SERVICES[card.cli.serviceId].seedFiles || {};
     for (const [name, content] of Object.entries(seeds)) {
-      const p = path.join(account.dir, name);
+      const p = path.join(dir, name);
       if (!fs.existsSync(p)) fs.writeFileSync(p, content, 'utf8');
     }
   }
