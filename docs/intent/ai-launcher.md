@@ -1,5 +1,7 @@
 # 통합 AI 실행기 - 확정된 의도 (2026-12-09)
 
+> 이 문서는 [ai-app-launcher.md](ai-app-launcher.md)로 대체되었습니다 (2026-12-09 방향 전환).
+
 ## 목표 (Why)
 Windows용 exe 하나로 Claude Code, Codex, Gemini, Copilot CLI를 브라우저 탭처럼 열어 두고 전환하며 쓰는 통합 실행기.
 구독 계정으로 CLI 로그인(API 키 없음). 사용자: 본인.

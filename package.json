@@ -1,8 +1,8 @@
 {
   "name": "subscription-ai-universal",
   "productName": "AI Universal Launcher",
-  "version": "0.1.0",
-  "description": "Claude Code, Codex, Gemini(Antigravity), GitHub Copilot CLI를 탭으로 묶어 실행하는 Windows용 통합 실행기",
+  "version": "0.2.0",
+  "description": "PC에 설치된 AI 앱(Claude, ChatGPT, Codex, Copilot 등)을 계정 이름표와 함께 모아 두고 바로 실행하는 Windows용 런처",
   "main": "src/main.js",
   "private": true,
   "license": "MIT",
@@ -10,12 +10,6 @@
     "start": "electron .",
     "test": "node --test test/*.test.js",
     "dist:win": "electron-builder --win portable --x64"
-  },
-  "dependencies": {
-    "@lydell/node-pty": "1.2.0-beta.18",
-    "@xterm/addon-fit": "0.11.0",
-    "@xterm/addon-web-links": "0.12.0",
-    "@xterm/xterm": "6.0.0"
   },
   "devDependencies": {
     "electron": "45.6.1",
@@ -30,12 +24,7 @@
     },
     "files": [
       "src/**/*",
-      "package.json",
-      "node_modules/@xterm/**/*",
-      "node_modules/@lydell/**/*"
-    ],
-    "asarUnpack": [
-      "node_modules/@lydell/**/*"
+      "package.json"
     ],
     "npmRebuild": false,
     "win": {
