@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:">
+  <title>AI Universal Launcher</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="tabbar">
+    <div id="tabs" role="tablist" aria-label="열린 CLI 탭"></div>
+    <button id="new-tab" class="icon-btn" title="새 탭 (Ctrl+Shift+T)" aria-label="새 탭">＋</button>
+  </header>
+
+  <main id="terminals">
+    <section id="empty" class="empty">
+      <h1>AI Universal Launcher</h1>
+      <p>＋ 버튼(또는 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>)으로 CLI 탭을 여세요.</p>
+      <button id="empty-new" class="primary">새 탭 열기</button>
+    </section>
+  </main>
+
+  <div id="picker-backdrop" class="backdrop hidden">
+    <form id="picker" class="dialog" autocomplete="off" aria-labelledby="picker-title">
+      <h2 id="picker-title">새 탭</h2>
+
+      <fieldset>
+        <legend>서비스</legend>
+        <div id="service-list" class="service-list" role="radiogroup"></div>
+        <p id="service-note" class="note"></p>
+      </fieldset>
+
+      <fieldset>
+        <legend>계정</legend>
+        <div id="account-list" class="account-list" role="radiogroup"></div>
+        <div class="row">
+          <input id="new-account-name" type="text" placeholder="새 계정 이름 (예: 회사, 개인)" maxlength="40">
+          <button id="add-account" type="button">계정 추가</button>
+        </div>
+        <p class="note">계정마다 별도 설정 폴더를 써서 로그인이 분리됩니다. '기본'은 PC에 이미 로그인된 상태를 그대로 씁니다.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>작업 폴더</legend>
+        <div class="row">
+          <input id="folder" type="text" spellcheck="false">
+          <button id="browse" type="button">찾아보기…</button>
+        </div>
+        <div id="recent-folders" class="recent"></div>
+      </fieldset>
+
+      <details id="advanced">
+        <summary>고급: 실행 명령</summary>
+        <div class="row">
+          <input id="command" type="text" spellcheck="false">
+          <button id="reset-command" type="button">기본값</button>
+        </div>
+        <p class="note">명령을 못 찾으면 실행 파일 전체 경로를 넣으세요. 서비스별로 저장됩니다.</p>
+      </details>
+
+      <p id="picker-error" class="error" role="alert"></p>
+
+      <div class="actions">
+        <button type="button" id="picker-cancel">취소</button>
+        <button type="submit" class="primary" id="picker-open">열기</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
