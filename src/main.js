@@ -4,7 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const os = require('os');
 const pty = require('@lydell/node-pty');
-const { SERVICES, buildEnv, tabLabel } = require('./services');
+const { SERVICES, ACTION_ORDER, buildEnv, tabLabel } = require('./services');
 const { Store } = require('./store');
 const { resolveLaunch, freshWindowsPath } = require('./resolve');
 
@@ -102,8 +102,10 @@ function registerIpc() {
   ipcMain.handle('app:init', () => ({
     services: Object.values(SERVICES).map(s => ({
       id: s.id, name: s.name, short: s.short, color: s.color, note: s.note || null,
-      defaultCommand: s.command, command: store.getCommand(s.id)
+      defaultCommand: s.command, command: store.getCommand(s.id),
+      resumeArgs: s.resumeArgs || null, actions: s.actions || {}
     })),
+    actionOrder: ACTION_ORDER,
     accounts: Object.fromEntries(Object.keys(SERVICES).map(id => [id, store.listAccounts(id)])),
     recentFolders: store.getRecentFolders(),
     homeDir: os.homedir(),
@@ -141,7 +143,7 @@ function registerIpc() {
 
   // 탭 하나에 CLI 하나를 띄운다.
   ipcMain.handle('pty:spawn', (_e, opts) => {
-    const { tabId, serviceId, accountId, cwd, cols, rows } = opts;
+    const { tabId, serviceId, accountId, cwd, cols, rows, extraArgs } = opts;
     const service = SERVICES[serviceId];
     if (!service) return { ok: false, error: '알 수 없는 서비스입니다.' };
     const account = store.getAccount(serviceId, accountId);
@@ -150,13 +152,14 @@ function registerIpc() {
     const label = tabLabel(service, account);
     const workDir = cwd || os.homedir();
     const env = buildEnv(service, account, baseEnv());
-    const command = store.getCommand(serviceId);
+    const baseCommand = store.getCommand(serviceId);
+    const command = extraArgs ? `${baseCommand} ${extraArgs}` : baseCommand;
     const launch = resolveLaunch(command, env);
     if (!launch) {
       return {
         ok: false,
         label,
-        error: `'${command}' 명령을 찾을 수 없습니다. ${service.name}가 설치되어 있는지 확인하세요.\r\n설치: ${INSTALL_HINTS[serviceId] || ''}\r\n이미 설치했다면 + 화면의 '실행 명령'에 실행 파일 전체 경로를 넣을 수 있습니다.`
+        error: `'${baseCommand}' 명령을 찾을 수 없습니다. ${service.name}가 설치되어 있는지 확인하세요.\r\n설치: ${INSTALL_HINTS[serviceId] || ''}\r\n이미 설치했다면 + 화면의 '실행 명령'에 실행 파일 전체 경로를 넣을 수 있습니다.`
       };
     }
 
@@ -171,11 +174,24 @@ function registerIpc() {
         env,
         useConpty: true
       });
+      // 같은 탭을 다시 시작한 경우 이전 프로세스의 출력/종료 알림은 버린다.
+      const old = sessions.get(tabId);
+      if (old && old.proc) {
+        try {
+          old.proc.kill();
+        } catch (_) { /* 이미 종료됨 */ }
+      }
       sessions.set(tabId, { proc, label });
-      proc.onData(data => send('pty:data', tabId, data));
-      proc.onExit(({ exitCode }) => {
+      const isCurrent = () => {
         const s = sessions.get(tabId);
-        if (s && s.proc === proc) s.proc = null;
+        return s && s.proc === proc;
+      };
+      proc.onData(data => {
+        if (isCurrent()) send('pty:data', tabId, data);
+      });
+      proc.onExit(({ exitCode }) => {
+        if (!isCurrent()) return;
+        sessions.get(tabId).proc = null;
         send('pty:exit', tabId, exitCode);
       });
       return { ok: true, label, resolved: launch.resolved, accountDir: account.dir };

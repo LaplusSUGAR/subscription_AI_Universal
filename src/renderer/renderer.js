@@ -8,6 +8,7 @@ const $ = id => document.getElementById(id);
 
 const state = {
   services: [],
+  actionOrder: [],
   accounts: {},
   recentFolders: [],
   homeDir: '',
@@ -42,7 +43,7 @@ function savePrefs(p) {
 
 // ---------- 탭 ----------
 
-function createTab({ serviceId, accountId, cwd }) {
+function createTab({ serviceId, accountId, cwd, extraArgs }) {
   const service = serviceById(serviceId);
   const id = `t${state.nextId++}`;
 
@@ -88,13 +89,14 @@ function createTab({ serviceId, accountId, cwd }) {
 
   renderTabs();
   activate(id);
-  startProcess(tab);
+  startProcess(tab, extraArgs);
   return tab;
 }
 
-async function startProcess(tab) {
+async function startProcess(tab, extraArgs) {
   fitTab(tab);
   const r = await api.spawn({
+    extraArgs: extraArgs || null,
     tabId: tab.id,
     serviceId: tab.serviceId,
     accountId: tab.accountId,
@@ -113,6 +115,84 @@ async function startProcess(tab) {
   tab.running = true;
   tab.label = r.label;
   renderTabs();
+  renderActionBar();
+}
+
+// ---------- 메뉴 버튼 줄 ----------
+
+function renderActionBar() {
+  const bar = $('actionbar');
+  const tab = state.tabs.find(t => t.id === state.activeId);
+  if (!tab) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const svc = serviceById(tab.serviceId);
+
+  const title = $('action-title');
+  title.textContent = '';
+  const dot = document.createElement('span');
+  dot.className = 'tab-dot';
+  dot.style.background = svc.color;
+  title.append(dot, document.createTextNode(tab.label));
+
+  const box = $('action-buttons');
+  box.textContent = '';
+  for (const { id, label } of state.actionOrder) {
+    const action = svc.actions[id];
+    if (!action) continue;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'action-btn';
+    const l = document.createElement('span');
+    l.className = 'action-label';
+    l.textContent = label;
+    const c = document.createElement('code');
+    if (action.type === 'send') c.textContent = action.text;
+    else if (action.type === 'relaunch') c.textContent = `${svc.command} ${action.args}`;
+    else c.textContent = '—';
+    b.append(l, c);
+    const how = action.type === 'send' ? `입력: ${action.text}`
+      : action.type === 'relaunch' ? `탭을 다시 시작: ${svc.command} ${action.args}` : '';
+    b.title = how ? `${action.desc}\n${how}` : action.desc;
+    if (action.type === 'none') b.disabled = true;
+    else if (action.type === 'send' && !tab.running) {
+      b.disabled = true;
+      b.title += '\n(CLI가 실행 중일 때 쓸 수 있습니다)';
+    }
+    b.addEventListener('click', () => runAction(tab, action, b));
+    box.appendChild(b);
+  }
+  $('action-all').disabled = !tab.running;
+}
+
+// 슬래시 명령을 CLI 입력창에 대신 입력한다.
+// 명령과 Enter 를 한 번에 보내면 붙여넣기로 인식하는 CLI가 있어 Enter 는 조금 뒤에 보낸다.
+function sendCommand(tab, text, submit = true) {
+  if (!tab.running) return;
+  api.write(tab.id, text);
+  if (submit) setTimeout(() => api.write(tab.id, '\r'), 80);
+  tab.term.focus();
+}
+
+async function runAction(tab, action, button) {
+  if (action.type === 'send') {
+    sendCommand(tab, action.text);
+  } else if (action.type === 'relaunch') {
+    if (tab.running && !window.confirm(`지금 대화를 끝내고 탭을 다시 시작해 '${serviceById(tab.serviceId).command} ${action.args}'를 실행할까요?`)) return;
+    restartTab(tab, action.args);
+  }
+  if (button) {
+    button.classList.add('flash');
+    setTimeout(() => button.classList.remove('flash'), 300);
+  }
+}
+
+function restartTab(tab, extraArgs) {
+  tab.running = false;
+  tab.term.reset();
+  startProcess(tab, extraArgs);
 }
 
 function onExit(tabId, code) {
@@ -122,6 +202,7 @@ function onExit(tabId, code) {
   tab.term.writeln('');
   tab.term.writeln(`\x1b[90m[프로세스 종료 · 코드 ${code}] Enter 키를 누르면 다시 시작합니다.\x1b[0m`);
   renderTabs();
+  renderActionBar();
 }
 
 function fitTab(tab) {
@@ -146,6 +227,7 @@ function activate(id) {
     document.title = 'AI Universal Launcher';
   }
   renderTabs();
+  renderActionBar();
 }
 
 async function closeTab(id) {
@@ -300,6 +382,10 @@ function renderServices() {
   const svc = serviceById(state.picker.serviceId);
   $('service-note').textContent = svc && svc.note ? svc.note : '';
   $('command').value = svc ? svc.command : '';
+  const canResume = Boolean(svc && svc.resumeArgs);
+  $('resume-row').classList.toggle('hidden', !canResume);
+  $('start-resume').checked = false;
+  $('resume-args').textContent = canResume ? `${svc.command} ${svc.resumeArgs}` : '';
 }
 
 function selectService(id) {
@@ -487,8 +573,9 @@ async function submitPicker(e) {
   savePrefs(prefs);
 
   state.recentFolders = [cwd, ...state.recentFolders.filter(f => f.toLowerCase() !== cwd.toLowerCase())].slice(0, 8);
+  const extraArgs = $('start-resume').checked && svc.resumeArgs ? svc.resumeArgs : null;
   closePicker();
-  createTab({ serviceId, accountId, cwd });
+  createTab({ serviceId, accountId, cwd, extraArgs });
 }
 
 // ---------- 시작 ----------
@@ -496,6 +583,7 @@ async function submitPicker(e) {
 async function init() {
   const info = await api.init();
   state.services = info.services;
+  state.actionOrder = info.actionOrder;
   state.accounts = info.accounts;
   state.recentFolders = info.recentFolders;
   state.homeDir = info.homeDir;
@@ -520,6 +608,10 @@ async function init() {
   $('browse').addEventListener('click', async () => {
     const picked = await api.pickFolder($('folder').value);
     if (picked) $('folder').value = picked;
+  });
+  $('action-all').addEventListener('click', () => {
+    const tab = state.tabs.find(t => t.id === state.activeId);
+    if (tab) sendCommand(tab, '/', false);
   });
   $('reset-command').addEventListener('click', async () => {
     const svc = serviceById(state.picker.serviceId);

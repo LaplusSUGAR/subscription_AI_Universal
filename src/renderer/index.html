@@ -13,6 +13,14 @@
     <button id="new-tab" class="icon-btn" title="새 탭 (Ctrl+Shift+T)" aria-label="새 탭">＋</button>
   </header>
 
+  <nav id="actionbar" class="hidden" aria-label="CLI 메뉴">
+    <span id="action-title" class="action-title"></span>
+    <div id="action-buttons" class="action-buttons"></div>
+    <button id="action-all" type="button" class="action-btn" title="입력창에 / 를 넣어 이 CLI의 전체 명령 목록을 엽니다.">
+      <span class="action-label">명령 전체 보기</span><code>/</code>
+    </button>
+  </nav>
+
   <main id="terminals">
     <section id="empty" class="empty">
       <h1>AI Universal Launcher</h1>
@@ -49,6 +57,12 @@
         </div>
         <div id="recent-folders" class="recent"></div>
       </fieldset>
+
+      <label id="resume-row" class="check">
+        <input id="start-resume" type="checkbox">
+        <span>이전 세션 이어서 시작</span>
+        <code id="resume-args"></code>
+      </label>
 
       <details id="advanced">
         <summary>고급: 실행 명령</summary>

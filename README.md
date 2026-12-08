@@ -19,6 +19,23 @@ Claude Code, ChatGPT Codex, Gemini(Antigravity CLI), GitHub Copilot CLI를 **브
 | `Ctrl+C` (선택 영역 있을 때), `Ctrl+Shift+C` | 복사 |
 | `Ctrl+V`, 우클릭(선택 없음) | 붙여넣기 |
 
+### 메뉴 버튼 줄
+
+터미널 위에 서비스와 상관없이 같은 이름의 버튼이 있습니다. 누르면 그 CLI의 명령을 대신 입력하고, 버튼 아래에 실제 명령이 작게 보여서 자연스럽게 외울 수 있습니다. 마우스를 올리면 설명이 나옵니다.
+
+| 버튼 | Claude | Codex | Gemini(agy) | Gemini CLI | Copilot |
+| --- | --- | --- | --- | --- | --- |
+| 세션 이어하기 | `/resume` | `/resume` (목록에서 범위 All) | `/resume` | `/resume` | `/resume` |
+| 새 대화 | `/clear` | `/new` | `/clear` | `/clear` | `/clear` |
+| 모델 바꾸기 | `/model` | `/model` | `/model` | `/model` | `/model` |
+| 사용량·상태 | `/usage` | `/status` | `/usage` | `/stats` | `/usage` |
+| 로그인 | `/login` | 탭 재시작 후 `codex login` | (첫 실행 시 안내) | `/auth` | `/login` |
+| 로그아웃 | `/logout` | `/logout` | `/logout` | `/auth` | `/logout` |
+
+**명령 전체 보기**는 입력창에 `/`를 넣어 그 CLI의 명령 목록을 엽니다.
+
+새 탭 창의 **이전 세션 이어서 시작**을 켜면 처음부터 세션 선택 화면으로 시작합니다. Codex는 `codex resume --all`로 시작해 **모든 폴더**의 세션이 보입니다(Codex 기본 목록은 현재 작업 폴더의 세션만 보여 줍니다). 새로 추가한 계정은 설정 폴더가 따로라서, 예전 세션은 **기본** 계정에서 보입니다.
+
 CLI가 끝나면 탭은 남아 있고, 그 탭에서 `Enter`를 누르면 같은 설정으로 다시 시작합니다.
 
 ## 미리 설치해야 하는 CLI

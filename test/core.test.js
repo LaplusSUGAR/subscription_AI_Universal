@@ -128,3 +128,18 @@ test('resolveLaunch: Windows 에서 .exe 는 직접, .cmd 는 cmd.exe 로 실행
   assert.strictEqual(b.file, 'C:\\Windows\\system32\\cmd.exe');
   assert.match(b.args, /^\/d \/s \/c ".*codex\.CMD" --full-auto"$/);
 });
+
+test('모든 서비스가 같은 이름의 메뉴 버튼 6개를 갖고, 명령 형식이 올바르다', () => {
+  const { ACTION_ORDER } = require('../src/services');
+  for (const svc of Object.values(SERVICES)) {
+    for (const { id } of ACTION_ORDER) {
+      const a = svc.actions[id];
+      assert.ok(a, `${svc.id} 에 ${id} 버튼이 없음`);
+      assert.ok(['send', 'relaunch', 'none'].includes(a.type), `${svc.id}.${id} type`);
+      assert.ok(a.desc, `${svc.id}.${id} 설명 없음`);
+      if (a.type === 'send') assert.match(a.text, /^\/[a-z]+$/, `${svc.id}.${id} 명령`);
+      if (a.type === 'relaunch') assert.ok(a.args);
+    }
+  }
+  assert.strictEqual(SERVICES.codex.resumeArgs, 'resume --all', 'Codex 는 모든 폴더 세션을 보여줘야 함');
+});
