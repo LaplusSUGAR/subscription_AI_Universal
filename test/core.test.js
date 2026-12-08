@@ -98,16 +98,22 @@ test('splitCommand 는 따옴표 경로와 인자를 나눈다', () => {
   assert.deepStrictEqual(splitCommand('"C:\\Program Files\\x\\agy.exe" --a b'), { exe: 'C:\\Program Files\\x\\agy.exe', rest: '--a b' });
 });
 
-test('which/resolveLaunch: PATH 에서 실행 파일을 찾는다 (posix)', () => {
+test('which/resolveLaunch: PATH 에서 실행 파일을 찾는다 (현재 OS 기준)', () => {
   const dir = tmpDir();
-  const bin = path.join(dir, 'fakecli');
-  fs.writeFileSync(bin, '#!/bin/sh\necho hi\n', { mode: 0o755 });
-  const env = { PATH: `/nonexistent:${dir}` };
-  assert.strictEqual(which('fakecli', env, 'linux'), bin);
-  assert.strictEqual(which('nope', env, 'linux'), null);
-  const l = resolveLaunch('fakecli --x y', env, 'linux');
-  assert.deepStrictEqual(l.args, ['--x', 'y']);
-  assert.strictEqual(resolveLaunch('nope', env, 'linux'), null);
+  const isWin = process.platform === 'win32';
+  const bin = path.join(dir, isWin ? 'fakecli.CMD' : 'fakecli');
+  fs.writeFileSync(bin, isWin ? '@echo hi\r\n' : '#!/bin/sh\necho hi\n', { mode: 0o755 });
+  const missing = path.join(dir, 'nonexistent');
+  const env = { PATH: [missing, dir].join(path.delimiter), PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  assert.strictEqual(which('fakecli', env), bin);
+  assert.strictEqual(which('nope', env), null);
+  const l = resolveLaunch('fakecli --x y', env);
+  if (isWin) {
+    assert.match(l.args, /fakecli\.CMD" --x y"$/);
+  } else {
+    assert.deepStrictEqual(l.args, ['--x', 'y']);
+  }
+  assert.strictEqual(resolveLaunch('nope', env), null);
 });
 
 test('resolveLaunch: Windows 에서 .exe 는 직접, .cmd 는 cmd.exe 로 실행', () => {
